@@ -1,0 +1,2 @@
+# Multi-Management System Scripts
+The scripts in this directory were written as templates to support identical function when called through multiple management systems (originally MECM, Intune, or being run directly on a machine). This allows detection/remediation/deployment logic for the condition to be written once, and reused across multiple management systems without a need to significantly modify the base script.
