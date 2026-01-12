@@ -49,7 +49,7 @@ param (
     [string]$ScriptType = "Detection",
 
     [parameter(Mandatory = $false, HelpMessage = "Set the script to operate as-if run from a specific management system. Defaults to None")]
-	[ValidateSet("None","MECM","Intune")]
+	[ValidateSet("None","MECM","Intune","ManageEngine")]
     [string]$ManagementSystem = "None",
 
     [parameter(Mandatory = $false, HelpMessage = "Accepts unintentional parameters passed positionally.", Position = 1, ValueFromRemainingArguments)]
@@ -491,6 +491,125 @@ End {
         }
 
     }
+    function Invoke-ManageEngineLogic{
+
+        Write-CCMLog -Path $LogFile -Message "Invoking logic for $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
+
+        # Move log file from temporary path to ManagementSystem-specific path.
+        $NewLogFile = "$(${env:ProgramFiles(x86)})\ManageEngine\UEMS_Agent\logs\TAMU\$ApplicationName\$ScriptName.log"
+        Move-CCMLogs -Path $LogFile -Destination $NewLogFile
+        $script:LogFile = $NewLogFile
+
+        # Use switch based on $ScriptType to determine which logic to invoke
+        Write-CCMLog -Path $LogFile -Message "Invoking logic for $ScriptType." -Component $MyInvocation.MyCommand.Name -Type Info
+        switch ($ScriptType) {
+
+            "Detection" {
+                # ManageEngine does not support the concept of detection followed by remediation/deployment.
+                # Detection script type is preserved to allow a "monitoring only" app deployment.
+                # ManageEngine defaults to expecting 0 as a successful run, and all other exit codes as errors.
+                # Set $Detected once so we can reuse the output without calling the method multiple times.
+                $Detected = Detect-Application
+
+                # Log the output.
+                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                # Exit early with appropriate values if not detected.
+                switch ($Detected) {
+                    "False" {
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per ManageEngine logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 1
+                    }
+                    "Error" {
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per ManageEngine logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit -1
+                    }
+                }
+            }
+
+            "Installation" {
+                # Stub, this method is not currently implemented for ManageEngine, use CombinedInstallation.
+                Write-CCMLog -Path $LogFile -Message "Installation only is not currently implemented for ManageEngine. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
+            }
+
+            "Uninstallation" {
+                # Stub, this method is not currently implemented for ManageEngine, use CombinedUninstallation.
+                Write-CCMLog -Path $LogFile -Message "CombinedUninstallation is not currently implemented for ManageEngine. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
+            }
+
+            "CombinedInstallation" {
+                # For this logic we want to run the detection script, attempt installation if necessary, and then rerun the detection script.
+                # ManageEngine defaults to expecting 0 as a successful run, and all other exit codes as errors.
+                # Set $Detected once so we can reuse the output without calling the method multiple times.
+                $Detected = Detect-Application
+
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                # Test whether the application was detected.
+                if ($Detected -ne $true) {
+                    # Set $Installed once so we can reuse the output without calling the method multiple times.
+                    $Installed = Install-Application
+
+                    # Log the output.
+                    Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                    # For ManageEngine we want to rerun the detection script after attempting remediation, and use that to determine success.
+                    # Set $Detected once so we can reuse the output without calling the method multiple times.
+                    $Detected = Detect-Application
+
+                    # Log the output.
+                    Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                    # Exit early with appropriate values if not detected.
+                    switch ($Detected) {
+                        "False" {
+                            Write-CCMLog -Path $LogFile -Message "Script exiting early per ManageEngine logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                            exit 1
+                        }
+                        "Error" {
+                            Write-CCMLog -Path $LogFile -Message "Script exiting early per ManageEngine logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                            exit -1
+                        }
+                    }
+                }
+            }
+
+            "CombinedUninstallation" {
+                # For this logic we want to run the detection script, attempt uninstallation if necessary, and then rerun the detection script.
+                # ManageEngine defaults to expecting 0 as a successful run, and all other exit codes as errors.
+                # Set $Detected once so we can reuse the output without calling the method multiple times.
+                $Detected = Detect-Application
+
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                # Test whether the application was detected.
+                if ($Detected -eq $true) {
+                    # Set $Installed once so we can reuse the output without calling the method multiple times.
+                    $Installed = Uninstall-Application
+
+                    # Log the output.
+                    Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                    # For ManageEngine we want to rerun the detection script after attempting remediation, and use that to determine success.
+                    # Set $Detected once so we can reuse the output without calling the method multiple times.
+                    $Detected = Detect-Application
+
+                    # Log the output.
+                    Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                    # Exit early with appropriate values if detected.
+                    if ($Detected -eq $true) {
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per ManageEngine logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                            exit 1
+                    }
+                }
+            }
+        }
+    }
 
     function Invoke-IntuneLogic{
         Write-CCMLog -Path $LogFile -Message "Invoking logic for $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
@@ -712,6 +831,7 @@ End {
     switch ($ManagementSystem) {
         "Intune" {Invoke-IntuneLogic}
         "MECM" {Invoke-MECMLogic}
+        "ManageEngine" {Invoke-ManageEngineLogic}
         "None" {Invoke-NoneLogic}
     }
 
