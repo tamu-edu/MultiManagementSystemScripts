@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Demonstrates a monolithic PowerShell detection, installation, and uninstallation script, with switches, variables, and script naming controlling which mode it runs in.
+Detects, installs, and uninstalls an application across multiple managment systems.
 
 .DESCRIPTION
-In detection mode, the script detects whether the computer has the %ProgramData%\TAMU\TestFile file.
-In installation mode, the script creates the file, and reruns the detection for some management systems.
-In uninstallation mode, the script removes the file, and reruns the detection for some management systems.
+In detection mode, the script detects whether the application is installed.
+In installation mode, the script installs the application.
+In uninstallation mode, the script removes the application.
 
 .PARAMETER ScriptType
 This parameter determines whether the script runs the detection method, installation method, or uninstallation method, or a combination of detection and un/installation.
@@ -38,10 +38,10 @@ PS> .\CombinedUninstallation-MonoAppDeployment.ps1
 
 .NOTES
 Installer:
-    Version: 1.0.0
-    Author: Andrew Nelson, Unified Endpoint Management, Technology Services, Texas A&M University
+    Version: 0.0.0
+    Author: <Your Name Here>
 MonoAppDeployment Template:
-    Version: 0.4.0
+    Version: 0.4.1
     Author: Unified Endpoint Management, Technology Services, Texas A&M University
 #>
 
@@ -76,7 +76,7 @@ Begin {
 
     $TempLogFile = New-TemporaryFile
     $LogFile = $TempLogFile
-    $ApplicationName = "TestFileInstallation"
+    $ApplicationName = ""
     $ScriptName = "MonoAppDeployment.ps1"
     $Discard = $null
     $InstallerExitCode = $null
@@ -263,13 +263,12 @@ Process {
                 Include Detection Logic below this line
                 ############################################################################################################################>
 
-                # Create Expected Detection and set it to the value indicating a successful detection.
+                # Create ExpectedDetection and set it to the value indicating a successful detection.
                 $ExpectedDetection = $true
                 Write-CCMLog -Path $LogFile -Message "ExpectedDetection set to $ExpectedDetection, successful detection should return this result." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                # Using existence of a file at a certain path to test script flow.
-                Write-CCMLog -Path $LogFile -Message "Testing for existence of C:\ProgramData\TAMU\TestFile." -Component $MyInvocation.MyCommand.Name -Type Info
-                $ActualDetection = [boolean](Test-Path $Env:ProgramData\TAMU\TestFile -PathType Leaf)
+                # Perform the detection, set ActualDetection to the value indicating whether the condition was actually detected.
+                $ActualDetection
                 Write-CCMLog -Path $LogFile -Message "Detection method run, ActualDetection updated to $ActualDetection." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 <###########################################################################################################################
@@ -318,22 +317,10 @@ Process {
                 Include Installation Logic below this line
                 ############################################################################################################################>
 
-                # Continuing the logic, if we don't find the file test for the folder, then create if missing.
+                # Perform the installation.
 
-                Write-CCMLog -Path $LogFile -Message "Testing for existence of parent directory C:\ProgramData\TAMU." -Component $MyInvocation.MyCommand.Name -Type Info
-                if ( -not (Test-Path $Env:ProgramData\TAMU -PathType Container)) {
-                    Write-CCMLog -Path $LogFile -Message "Parent directory doesn't exist, creating parent directory." -Component $MyInvocation.MyCommand.Name -Type Info
-                    New-Item -Path $Env:ProgramData -Name TAMU -ItemType Directory
-                    Write-CCMLog -Path $LogFile -Message "Parent directory created." -Component $MyInvocation.MyCommand.Name -Type Info
-                }
-
-                # And now that we know the folder exists create the file.
-
-                Write-CCMLog -Path $LogFile -Message "Creating file TestFile in C:\ProgramData\TAMU\." -Component $MyInvocation.MyCommand.Name -Type Info
-                New-Item -Path $Env:ProgramData\TAMU -Name TestFile -ItemType File
-                Invoke-Command -ScriptBlock {cmd.exe /c exit 42 }
+                # Set the script-level value for InstallerExitCode intentionally, or allow it to be set by the fallback.
                 $script:InstallerExitCode = $LASTEXITCODE
-                Write-CCMLog -Path $LogFile -Message "File created." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 <###########################################################################################################################
                 Include Installation Logic above this line, do not modify logic below this line
@@ -377,12 +364,9 @@ Process {
                 Include Uninstallation Logic below this line
                 ############################################################################################################################>
 
-                # Remove the file
+                # Perform the uninstallation.
 
-                Write-CCMLog -Path $LogFile -Message "Removing file TestFile in C:\ProgramData\TAMU\." -Component $MyInvocation.MyCommand.Name -Type Info
-                Remove-Item -Path $Env:ProgramData\TAMU\TestFile -Force
-                Write-CCMLog -Path $LogFile -Message "File removed." -Component $MyInvocation.MyCommand.Name -Type Info
-
+                # Set the script-level value for InstallerExitCode intentionally, or allow it to be set by the fallback.
 
                 <###########################################################################################################################
                 Include Uninstallation Logic above this line, do not modify logic below this line
