@@ -1,9 +1,11 @@
 <#
 .SYNOPSIS
-This script demonstrates a monolithic PowerShell detection, installation, and uninstallation script, with switches, variables, and script naming controlling which mode it runs in.
+Demonstrates a monolithic PowerShell detection, installation, and uninstallation script, with switches, variables, and script naming controlling which mode it runs in.
 
 .DESCRIPTION
-In detection mode, the script detects whether the computer has the %ProgramData%\TAMU\TestFile file. In installation mode, the script creates the file, and reruns the detection for some management systems. In uninstallation mode, the script removes the file, and reruns the detection for some management systems.
+In detection mode, the script detects whether the computer has the %ProgramData%\TAMU\TestFile file.
+In installation mode, the script creates the file, and reruns the detection for some management systems.
+In uninstallation mode, the script removes the file, and reruns the detection for some management systems.
 
 .PARAMETER ScriptType
 This parameter determines whether the script runs the detection method, installation method, or uninstallation method, or a combination of detection and un/installation.
@@ -35,8 +37,12 @@ PS> .\MonoAppDeployment.ps1 -ScriptType CombinedUninstallation -ManagementSystem
 PS> .\CombinedUninstallation-MonoAppDeployment.ps1
 
 .NOTES
-Version: 0.3
-Author: Andrew Nelson, Unified Endpoint Management, Technology Services, Texas A&M University
+Installer:
+    Version: 1.0.0
+    Author: Andrew Nelson, Unified Endpoint Management, Technology Services, Texas A&M University
+MonoAppDeployment Template:
+    Version: 0.4.0
+    Author: Unified Endpoint Management, Technology Services, Texas A&M University
 #>
 
 [CmdletBinding(PositionalBinding=$false)]
@@ -467,14 +473,15 @@ End {
                 # Write the output to host and log it.
                 Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                # For MECM we want to exit with the exit code returned by Uninstall-Application
                 if ($Installed -eq "Error") {
                     Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
                     throw "Error encountered in installation, please check $LogFile for more details."
                 }
 
                 Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
-                exit $script:InstallerExitCode
+                # For MECM we want to validate uninstall success by reusing the detection script, then exit with either a retry or the exit code returned by Uninstall-Application.
+                if ((Detect-Application) -eq $true) {exit 1618}
+                else { exit $script:InstallerExitCode}
             }
 
             "CombinedInstallation" {
@@ -680,7 +687,9 @@ End {
                 }
 
                 Write-CCMLog -Path $LogFile -Message "Script exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
-                exit $script:InstallerExitCode
+                # For Intune we want to validate uninstall success by reusing the detection script, then exit with either a retry or the exit code returned by Uninstall-Application.
+                if ((Detect-Application) -eq $true) {exit 1618}
+                else { exit $script:InstallerExitCode}
             }
 
             "CombinedInstallation" {
