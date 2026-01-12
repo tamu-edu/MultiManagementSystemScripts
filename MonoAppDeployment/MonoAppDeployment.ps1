@@ -1,43 +1,51 @@
 <#
 .SYNOPSIS
-This script demonstrates a monolithic PowerShell detection and remediation script, with switches, variables, and script naming controlling which mode it runs in.
+This script demonstrates a monolithic PowerShell detection, installation, and uninstallation script, with switches, variables, and script naming controlling which mode it runs in.
 
 .DESCRIPTION
-In detection mode, the script detects whether the computer has the %ProgramData%\TAMU\TestFile file. In remediation mode, the script creates the file, and reruns the detection for some management systems.
+In detection mode, the script detects whether the computer has the %ProgramData%\TAMU\TestFile file. In installation mode, the script creates the file, and reruns the detection for some management systems. In uninstallation mode, the script removes the file, and reruns the detection for some management systems.
 
 .PARAMETER ScriptType
-This parameter determines whether the script runs the detection method, remediation method, or both.
+This parameter determines whether the script runs the detection method, installation method, or uninstallation method, or a combination of detection and un/installation.
 
 .PARAMETER ManagementSystem
-This parameter determines which management system logic is used to translate the output of the detection and remediation methods.
+This parameter determines which management system logic is used to translate the output of the detection, installation, and uninstallation methods.
 
 .PARAMETER Discard
 This parameter exists to accept unexpected data passed positionally. It is cast to null immediately after being accepted.
 
 .EXAMPLE
-PS> .\MonoRemediation.ps1 -ScriptType Detection -ManagementSystem None
-PS> .\Detect-MonoRemediation.ps1
+PS> .\MonoAppDeployment.ps1 -ScriptType Detection -ManagementSystem None
+PS> .\Detect-MonoAppDeployment.ps1
 
 .EXAMPLE
-PS> .\MonoRemediation.ps1 -ScriptType Remediation -ManagementSystem None
-PS> .\Remediate-MonoRemediation.ps1
+PS> .\MonoAppDeployment.ps1 -ScriptType Installation -ManagementSystem None
+PS> .\Install-MonoAppDeployment.ps1
 
 .EXAMPLE
-PS> .\MonoRemediation.ps1 -ScriptType Combined -ManagementSystem None
-PS> .\Combined-MonoRemediation.ps1
+PS> .\MonoAppDeployment.ps1 -ScriptType Uninstallation -ManagementSystem None
+PS> .\Uninstallation-MonoAppDeployment.ps1
+
+.EXAMPLE
+PS> .\MonoAppDeployment.ps1 -ScriptType CombinedInstallation -ManagementSystem None
+PS> .\CombinedInstallation-MonoAppDeployment.ps1
+
+.EXAMPLE
+PS> .\MonoAppDeployment.ps1 -ScriptType CombinedUninstallation -ManagementSystem None
+PS> .\CombinedUninstallation-MonoAppDeployment.ps1
 
 .NOTES
-Version: 0.2
+Version: 0.3
 Author: Andrew Nelson, Unified Endpoint Management, Technology Services, Texas A&M University
 #>
 
 [CmdletBinding(PositionalBinding=$false)]
 
-# Global parameters
+#region Global parameters
 # Use if the management tool allows you to specify the command line invokation or arguments for the script, e.g. ManageEngine EndpointCentral.
 param (
-    [parameter(Mandatory = $false, HelpMessage = "Set whether the script should operate as a detection script (default), remediation script, or perform both functions.")]
-	[ValidateSet("Detection","Remediation","Combined")]
+    [parameter(Mandatory = $false, HelpMessage = "Set whether the script should operate as a detection script (default), un/installation script, or perform both functions.")]
+	[ValidateSet("Detection","Installation","Uninstallation","CombinedInstallation","CombinedUninstallation")]
     [string]$ScriptType = "Detection",
 
     [parameter(Mandatory = $false, HelpMessage = "Set the script to operate as-if run from a specific management system. Defaults to None")]
@@ -47,27 +55,33 @@ param (
     [parameter(Mandatory = $false, HelpMessage = "Accepts unintentional parameters passed positionally.", Position = 1, ValueFromRemainingArguments)]
     $Discard
 )
-
-# Script blocks
+#endregion Global parameters
 
 Begin {
-    <# Hard-coded parameter values
-    Only use/uncomment if the management tool does not allow you to specify the command line invocation and does not preserve the script name, e.g. SCCM/MECM. #>
-    # $ScriptType = "Combined"
+    #region Hard-coded parameter values
+
+    # Only use/uncomment if the management tool does not allow you to specify the command line invocation and does not preserve the script name, e.g. SCCM/MECM. #>
+    # $ScriptType = "Detection"
     # $ManagementSystem = "MECM"
 
-    # Script Variables
+    #endregion Hard-coded parameter values
+
+    #region Script Variables
+
     $TempLogFile = New-TemporaryFile
     $LogFile = $TempLogFile
-    # $ScriptName = "Remediate-MonoRemediation.ps1"
+    $ApplicationName = "TestFileInstallation"
+    $ScriptName = "MonoAppDeployment.ps1"
     $Discard = $null
+    $InstallerExitCode = $null
 
     # Set $ScriptName fallback
     if ($null -eq $ScriptName) {$ScriptName = Split-Path $PSCommandPath -Leaf}
-}
 
-Process {
-    # Function definitions
+    #endregion Script Variables
+
+    #region Common function definitions
+
     function Write-CCMLog {
         # Taken from Write-Log at https://janikvonrotz.ch/2017/10/26/powershell-logging-in-cmtrace-format/
 
@@ -110,7 +124,10 @@ Process {
         #}
 
         # Write the line to the log file
-        Add-Content -Path $Path -Value $Content
+        ## Modified to use .Net StreamWriter to avoid issues with read-lock when using add-content and viewing logs, based on https://github.com/matbe/PowerShell/blob/master/Other/Template-Logging.ps1
+        $LogStream = [System.IO.StreamWriter]::new($Path, $true, ([System.Text.Utf8Encoding]::new()))
+        $LogStream.WriteLine("$Content")
+        $LogStream.Close()
 
         ## Addition for log rotation
         if ((Get-Item -Path $Path).Length/1MB -gt 1){
@@ -141,7 +158,7 @@ Process {
                 Write-CCMLog -Path $LogFile -Message "Testing for existence of parent directory $(Split-Path -Path $Destination -Parent)." -Component $MyInvocation.MyCommand.Name -Type Info
                 if ( -not (Test-Path -Path (Split-Path -Path $Destination -Parent) -PathType Container)) {
                     Write-CCMLog -Path $LogFile -Message "Parent directory doesn't exist, creating parent directory." -Component $MyInvocation.MyCommand.Name -Type Info
-                    New-Item -Path (Split-Path -Path (Split-Path -Path $Destination -Parent) -Parent) -Name (Split-Path -Path (Split-Path -Path $Destination -Parent) -Leaf) -ItemType Directory -Force
+                    [void](New-Item -Path (Split-Path -Path (Split-Path -Path $Destination -Parent) -Parent) -Name (Split-Path -Path (Split-Path -Path $Destination -Parent) -Leaf) -ItemType Directory -Force)
                     Write-CCMLog -Path $LogFile -Message "Parent directory created." -Component $MyInvocation.MyCommand.Name -Type Info
                 }
 
@@ -158,8 +175,71 @@ Process {
         }
     }
 
+    function Get-UninstallString {
+        param (
+            [string]$DisplayName = "" # Default to an empty string.
+        )
 
-    function Detect-Condition {
+        Write-CCMLog -Path $LogFile -Message "Attempting to locate uninstall string for $DisplayName." -Component $MyInvocation.MyCommand.Name -Type Info
+
+        $Apps = Get-ItemProperty "HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*","HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+        $App = $Apps | Where-Object { $_.DisplayName -like $DisplayName }
+
+        if ($App) {
+            $UninstallString = $App.UninstallString -replace '/I','/X'
+            Write-CCMLog -Path $LogFile -Message "Uninstall string found: $uninstallString." -Component $MyInvocation.MyCommand.Name -Type Info
+            return $UninstallString
+        }
+        else {
+            Write-CCMLog -Path $LogFile -Message "No uninstall string found for the specified DisplayName." -Component $MyInvocation.MyCommand.Name -Type Info
+            return $null # Return nothing.
+        }
+    }
+
+    function Determine-ManagementSystem{
+        # Detect the management system calling the script.
+
+        # If $ManagementSystem is "None", check whether the script path matches the known paths for any configured management sytems."
+        if ($ManagementSystem -eq "None") {
+            Write-CCMLog -Path $LogFile -Message 'Defaulted to ManagementSystem "None", checking for known management systems.' -Component $MyInvocation.MyCommand.Name -Type Info
+            Write-CCMLog -Path $LogFile -Message "Running from $PSCommandPath." -Component $MyInvocation.MyCommand.Name -Type Info
+            switch -Wildcard (Split-Path $PSCommandPath -Parent) {
+                "*Intune*" {$ManagementSystem = "Intune"}
+                "*\IMECache\*" {$ManagementSystem = "Intune"}
+                "*\CCM\*" {$ManagementSystem = "MECM"}
+                "*\ccmcache\*" {$ManagementSystem = "MECM"}
+                "*\UEMS_Agent\*" {$ManagementSystem = "ManageEngine"}
+            }
+        }
+        Write-CCMLog -Path $LogFile -Message "Detected ManagementSystem: $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
+        return $ManagementSystem
+    }
+
+    function Determine-ScriptType{
+        # Detect whether the script is being run as a detection script, un/installation script, or combined.
+
+        # If $ScriptType is "Detection", check whether the script path indicates it should be run as a different type.
+        if ($ScriptType -eq "Detection") {
+            Write-CCMLog -Path $LogFile -Message 'Defaulted to ScriptType "Detection", checking for alternative specifications of script type.' -Component $MyInvocation.MyCommand.Name -Type Info
+            switch -Wildcard (Split-Path $PSCommandPath -Leaf) {
+                "Detect*" {$ScriptType = "Detection"}
+                "Install*" {$ScriptType = "Installation"}
+                "Uninstall*" {$ScriptType = "Uninstallation"}
+                "CombinedInstall*" {$ScriptType = "CombinedInstallation"}
+                "CombinedUninstall*" {$ScriptType = "CombinedUninstallation"}
+            }
+        }
+        Write-CCMLog -Path $LogFile -Message "Detected ScriptType: $ScriptType." -Component $MyInvocation.MyCommand.Name -Type Info
+        return $ScriptType
+    }
+
+    #endregion
+}
+
+Process {
+    #region App-specific function definitions
+
+    function Detect-Application {
 
         Process {
             # Create ActualDetection variable and set to 1939.
@@ -209,10 +289,19 @@ Process {
         }
     }
 
-    function Remediate-Condition {
+    function Install-Application {
+        Begin {
+                <###########################################################################################################################
+                Include any supplementary install functions below this line
+                ############################################################################################################################>
+
+                <###########################################################################################################################
+                Include any supplementary install functions above this line
+                ############################################################################################################################>
+        }
 
         Process {
-            # Call the remediation logic within a scriptblock, so that any output can be suppressed by piping to Out-Null (output other than the return causes errors in MECM)
+            # Call the installation logic within a scriptblock, so that any output can be suppressed by piping to Out-Null (output other than the return causes errors in MECM)
             try {
                 $OriginalErrorActionPreference = $ErrorActionPreference
                 Write-CCMLog -Path $LogFile -Message "Current ErrorActionPreference $OriginalErrorActionPreference saved as OrignalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
@@ -220,7 +309,7 @@ Process {
                 $ErrorActionPreference = 'Stop'
                 Write-CCMLog -Path $LogFile -Message "ErrorActionPreference updated to $ErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
                 <###########################################################################################################################
-                Include Remediation Logic below this line
+                Include Installation Logic below this line
                 ############################################################################################################################>
 
                 # Continuing the logic, if we don't find the file test for the folder, then create if missing.
@@ -236,63 +325,89 @@ Process {
 
                 Write-CCMLog -Path $LogFile -Message "Creating file TestFile in C:\ProgramData\TAMU\." -Component $MyInvocation.MyCommand.Name -Type Info
                 New-Item -Path $Env:ProgramData\TAMU -Name TestFile -ItemType File
+                Invoke-Command -ScriptBlock {cmd.exe /c exit 42 }
+                $script:InstallerExitCode = $LASTEXITCODE
                 Write-CCMLog -Path $LogFile -Message "File created." -Component $MyInvocation.MyCommand.Name -Type Info
 
-
                 <###########################################################################################################################
-                Include Remediation Logic above this line, do not modify logic below this line
+                Include Installation Logic above this line, do not modify logic below this line
                 ############################################################################################################################>
+                # Set $InstallerExitCode fallback
+                if ($null -eq $script:InstallerExitCode) {$script:InstallerExitCode = $LASTEXITCODE}
+
                 $ErrorActionPreference = $OriginalErrorActionPreference
                 Write-CCMLog -Path $LogFile -Message "ErrorActionPreference restored to $OriginalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
             } catch {
+                if ($null -eq $script:InstallerExitCode) {$script:InstallerExitCode = $LASTEXITCODE}
                 $ErrorActionPreference = $OriginalErrorActionPreference
                 Write-CCMLog -Path $LogFile -Message "ErrorActionPreference restored to $OriginalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
-                Write-CCMLog -Path $LogFile -Message "Error encountered in remediation, $($_.Exception.Message)." -Component $MyInvocation.MyCommand.Name -Type Error
+                Write-CCMLog -Path $LogFile -Message "Error encountered in installation, $($_.Exception.Message)." -Component $MyInvocation.MyCommand.Name -Type Error
                 return "Error: $($_.Exception.Message)"
             }
         }
 
     }
 
-    function Determine-ManagementSystem{
-        # Detect the management system calling the script.
+    function Uninstall-Application {
+        Begin {
+            <###########################################################################################################################
+            Include any supplementary uninstall functions below this line
+            ############################################################################################################################>
 
-        # If $ManagementSystem is "None", check whether the script path matches the known paths for any configured management sytems."
-        if ($ManagementSystem -eq "None") {
-            Write-CCMLog -Path $LogFile -Message 'Defaulted to ManagementSystem "None", checking for known management systems.' -Component $MyInvocation.MyCommand.Name -Type Info
-            Write-CCMLog -Path $LogFile -Message "Running from $PSCommandPath." -Component $MyInvocation.MyCommand.Name -Type Info
-            switch -Wildcard (Split-Path $PSCommandPath -Parent) {
-                "*Intune*" {$ManagementSystem = "Intune"}
-                "*\IMECache\*" {$ManagementSystem = "Intune"}
-                "*\CCM\*" {$ManagementSystem = "MECM"}
+            <###########################################################################################################################
+            Include any supplementary uninstall functions above this line
+            ############################################################################################################################>
+        }
+
+        Process {
+            # Call the uninstallation logic within a scriptblock, so that any output can be suppressed by piping to Out-Null (output other than the return causes errors in MECM)
+            try {
+                $OriginalErrorActionPreference = $ErrorActionPreference
+                Write-CCMLog -Path $LogFile -Message "Current ErrorActionPreference $OriginalErrorActionPreference saved as OrignalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                $ErrorActionPreference = 'Stop'
+                Write-CCMLog -Path $LogFile -Message "ErrorActionPreference updated to $ErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
+                <###########################################################################################################################
+                Include Uninstallation Logic below this line
+                ############################################################################################################################>
+
+                # Remove the file
+
+                Write-CCMLog -Path $LogFile -Message "Removing file TestFile in C:\ProgramData\TAMU\." -Component $MyInvocation.MyCommand.Name -Type Info
+                Remove-Item -Path $Env:ProgramData\TAMU\TestFile -Force
+                Write-CCMLog -Path $LogFile -Message "File removed." -Component $MyInvocation.MyCommand.Name -Type Info
+
+
+                <###########################################################################################################################
+                Include Uninstallation Logic above this line, do not modify logic below this line
+                ############################################################################################################################>
+                # Set $InstallerExitCode fallback
+                if ($null -eq $script:InstallerExitCode) {$script:InstallerExitCode = $LASTEXITCODE}
+
+                $ErrorActionPreference = $OriginalErrorActionPreference
+                Write-CCMLog -Path $LogFile -Message "ErrorActionPreference restored to $OriginalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
+            } catch {
+                $ErrorActionPreference = $OriginalErrorActionPreference
+                Write-CCMLog -Path $LogFile -Message "ErrorActionPreference restored to $OriginalErrorActionPreference." -Component $MyInvocation.MyCommand.Name -Type Info
+                Write-CCMLog -Path $LogFile -Message "Error encountered in installation, $($_.Exception.Message)." -Component $MyInvocation.MyCommand.Name -Type Error
+                return "Error: $($_.Exception.Message)"
             }
         }
-        Write-CCMLog -Path $LogFile -Message "Detected ManagementSystem: $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
-        return $ManagementSystem
+
     }
 
-    function Determine-ScriptType{
-        # Detect whether the script is being run as a detection script, remediation script, or combined.
+    #endregion App-specific function definitions
+}
 
-        # If $ScriptType is "Detection", check whether the script path indicates it should be run as a different type.
-        if ($ScriptType -eq "Detection") {
-            Write-CCMLog -Path $LogFile -Message 'Defaulted to ScriptType "Detection", checking for alternative specifications of script type.' -Component $MyInvocation.MyCommand.Name -Type Info
-            switch -Wildcard (Split-Path $PSCommandPath -Leaf) {
-                "Detect*" {$ScriptType = "Detection"}
-                "Remediate*" {$ScriptType = "Remediation"}
-                "Combined*" {$ScriptType = "Combined"}
-            }
-        }
-        Write-CCMLog -Path $LogFile -Message "Detected ScriptType: $ScriptType." -Component $MyInvocation.MyCommand.Name -Type Info
-        return $ScriptType
-    }
+End {
+    #region System-specific function definitions
 
     function Invoke-MECMLogic{
 
         Write-CCMLog -Path $LogFile -Message "Invoking logic for $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
 
         # Move log file from temporary path to ManagementSystem-specific path.
-        $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ScriptName.log"
+        $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ApplicationName\$ScriptName.log"
         Move-CCMLogs -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
@@ -301,97 +416,77 @@ Process {
         switch ($ScriptType) {
 
             "Detection" {
-                # For MECM, we can return any value for comparison, but it's simplest to return the output of Detect-Condition
+                # For MECM, we need to exit with code 0, and presence of data on STDOUT and/or STDERR determines detection status.
+                # For reference, see https://learn.microsoft.com/en-us/intune/configmgr/apps/deploy-use/create-applications#zero-exit-code
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+                $Detected = Detect-Application
 
-                # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected)." -Component $MyInvocation.MyCommand.Name -Type Info
-
-                # Test for error and throw exception if encountered.
-                if ($Detected -eq "Error") {
-                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                    throw "Error encountered in detection method, please check $LogFile for more details."
-                }
-
-                # return the value of $Detected
-                return $Detected
-            }
-
-            "Remediation" {
-                # For MECM, we can return any value from remediation, but it's convenient to immediately rerun the detection.
-                # Set $Remediated once so we can reuse the output without calling the method multiple times.
-                $Remediated = Remediate-Condition
-
-                # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Remediation attempted and returned: $Remediated." -Component $MyInvocation.MyCommand.Name -Type Info
-
-                # Test for error and throw exception if encountered.
-                if ($Remediated -eq "Error") {
-                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                    throw "Error encountered in remediation, please check $LogFile for more details."
-                }
-
-                # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
-
-                # Write output to log.
+                # Write the output to log.
                 Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                # Test for error and throw exception if encountered.
-                if ($Detected -eq "Error") {
-                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                    throw "Error encountered in detection method after remediation, please check $LogFile for more details."
+                # Exit early with appropriate values.
+                switch ($Detected) {
+                    "True" {
+                        Write-Output "$Detected."
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 0
+                    }
+                    "False" {
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 0
+                    }
+                    "Error" {
+                        Write-Error "$Detected."
+                        Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 0
+                    }
                 }
-
-                # return the value of $Detected
-                return $Detected
             }
 
-            "Combined" {
-                # For this logic we want to run the detection script, attempt remediation if necessary, and then rerun the detection script.
-                                # For MECM, we can return any value for comparison, but it's simplest to return the output of Detect-Condition
-                # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+            "Installation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Install-Application
 
-                # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                # Test for error and throw exception if encountered.
-                if ($Detected -eq "Error") {
+                # For MECM we want to exit with the exit code returned by Install-Application
+                if ($Installed -eq "Error") {
                     Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                    throw "Error encountered in detection method, please check $LogFile for more details."
+                    throw "Error encountered in installation, please check $LogFile for more details."
                 }
 
-                # Test whether the application was detected.
-                if ($Detected -ne $true) {
-                    # Set $Remediated once so we can reuse the output without calling the method multiple times.
-                    $Remediated = Remediate-Condition
+                Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                exit $script:InstallerExitCode
+            }
 
-                    # Write output to log.
-                    Write-CCMLog -Path $LogFile -Message "Remediation attempted and returned: $Remediated." -Component $MyInvocation.MyCommand.Name -Type Info
+            "Uninstallation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Uninstall-Application
 
-                    # Test for error and throw exception if encountered.
-                    if ($Remediated -eq "Error") {
-                        Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                        throw "Error encountered in remediation, please check $LogFile for more details."
-                    }
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                    # Set $Detected once so we can reuse the output without calling the method multiple times.
-                    $Detected = Detect-Condition
-
-                    # Write output to log.
-                    Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
-
-                    # Test for error and throw exception if encountered.
-                    if ($Detected -eq "Error") {
-                        Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
-                        throw "Error encountered in detection method after remediation, please check $LogFile for more details."
-                    }
-
-                    # return the value of $Detected
-                    return $Detected
+                # For MECM we want to exit with the exit code returned by Uninstall-Application
+                if ($Installed -eq "Error") {
+                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
+                    throw "Error encountered in installation, please check $LogFile for more details."
                 }
+
+                Write-CCMLog -Path $LogFile -Message "Script exiting early per MECM logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                exit $script:InstallerExitCode
+            }
+
+            "CombinedInstallation" {
+                # Stub, this method is not currently implemented for MECM.
+                Write-CCMLog -Path $LogFile -Message "CombinedInstallation is not currently implemented for MECM. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
+            }
+
+            "CombinedUninstallation" {
+                # Stub, this method is not currently implemented for MECM.
+                Write-CCMLog -Path $LogFile -Message "CombinedUninstallation is not currently implemented for MECM. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
             }
         }
 
@@ -401,7 +496,7 @@ Process {
         Write-CCMLog -Path $LogFile -Message "Invoking logic for $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
 
         # Move log file from temporary path to ManagementSystem-specific path.
-        $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ScriptName.log"
+        $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ApplicationName\$ScriptName.log"
         Move-CCMLogs -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
@@ -410,52 +505,77 @@ Process {
         switch ($ScriptType) {
 
             "Detection" {
-                # For Intune, we need to exit with exit code 1 if the detection fails to trigger the remediation.
+                # For Intune, we need to exit with exit code 0 and output to STDOUT if the detection succeeds to skip installation. All non-zero exit codes or empty STDOUT trigger installation.
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+                $Detected = Detect-Application
 
                # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected)." -Component $MyInvocation.MyCommand.Name -Type Info
+                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
                 switch ($Detected) {
-                "True" {Write-Output "Detected" ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info ; exit 0}
-                "False" {Write-Output "Not Detected" ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info; exit 1}
-                "Error" {Write-Error "Error" ; Write-CCMLog -Path $LogFile -Message "Error encountered in detection method, please check $LogFile for more details." ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info; exit 2}
+                    "True" {
+                        Write-Output "Detected"
+                        Write-CCMLog -Path $LogFile -Message "Exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 0
+                    }
+                    "False" {
+                        Write-Output "Not Detected"
+                        Write-CCMLog -Path $LogFile -Message "Exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 1
+                    }
+                    "Error" {
+                        Write-Error "Error"
+                        Write-CCMLog -Path $LogFile -Message "Error encountered in detection method." -Component $MyInvocation.MyCommand.Name -Type Error
+                        Write-CCMLog -Path $LogFile -Message "Exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                        exit 2
+                    }
                 }
             }
+            "Installation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Install-Application
 
-            "Remediation" {
-                # For Intune, we can just run the remediation.
-                Remediate-Condition ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info ; exit
-            }
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
-            "Combined" {
-                # For Intune, we need to exit with exit code 1 if the detection fails to trigger the remediation.
-                # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
-
-               # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected)." -Component $MyInvocation.MyCommand.Name -Type Info
-
-                switch ($Detected) {
-                "True" {Write-Output "Detected" ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info ; exit 0}
-                "Error" {Write-Error "Error" ; Write-CCMLog -Path $LogFile -Message "Error encountered in detection method, please check $LogFile for more details." ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info; exit 2}
-                "False" {Write-Output "Not Detected"}
+                # For Intune we want to exit with the exit code returned by Install-Application
+                if ($Installed -eq "Error") {
+                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
+                    throw "Error encountered in installation, please check $LogFile for more details."
                 }
 
-                # Assuming we haven't exited already, we can just run the remediation.
-                Remediate-Condition
-
-                # Now, rerun the detection
-                $Detected = Detect-Condition
-
-                # Write output to log.
-                Write-CCMLog -Path $LogFile -Message "Detection after remediation succeeded: $Detected)." -Component $MyInvocation.MyCommand.Name -Type Info
-                switch ($Detected) {
-                "True" {Write-Output "Detected" ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info ; exit 0}
-                "False" {Write-Output "Not Detected" ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info; exit 1}
-                "Error" {Write-Error "Error" ; Write-CCMLog -Path $LogFile -Message "Error encountered in detection method after remediation, please check $LogFile for more details." ; Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info; exit 2}
-                }
+                Write-CCMLog -Path $LogFile -Message "Script exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                exit $script:InstallerExitCode
             }
+
+            "Uninstallation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Uninstall-Application
+
+                # Write the output to host and log it.
+                Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
+
+
+                if ($Installed -eq "Error") {
+                    Write-CCMLog -Path $LogFile -Message "Exiting due to error." -Component $MyInvocation.MyCommand.Name -Type Info
+                    throw "Error encountered in installation, please check $LogFile for more details."
+                }
+
+                Write-CCMLog -Path $LogFile -Message "Script exiting early per Intune logic." -Component $MyInvocation.MyCommand.Name -Type Info
+                exit $script:InstallerExitCode
+            }
+
+            "CombinedInstallation" {
+                # Stub, this method is not currently implemented for MECM.
+                Write-CCMLog -Path $LogFile -Message "CombinedInstallation is not currently implemented for Intune. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
+            }
+
+            "CombinedUninstallation" {
+                # Stub, this method is not currently implemented for Intune.
+                Write-CCMLog -Path $LogFile -Message "CombinedUninstallation is not currently implemented for Intune. Exiting." -Component $MyInvocation.MyCommand.Name -Type Error
+                exit -1
+            }
+
         }
     }
 
@@ -473,34 +593,51 @@ Process {
 
             "Detection" {
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+                $Detected = Detect-Application
 
                 # Write the output to host and log it.
                 Write-Output "Detection succeeded: $Detected."
                 Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
             }
 
-            "Remediation" {
-                # Set $Remediated once so we can reuse the output without calling the method multiple times.
-                $Remediated = Remediate-Condition
+            "Installation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Install-Application
 
                 # Write the output to host and log it.
-                Write-Output "Remediation attempted and returned: $Remediated."
-                Write-CCMLog -Path $LogFile -Message "Remediation attempted and returned: $Remediated." -Component $MyInvocation.MyCommand.Name -Type Info
+                Write-Output "Install attempted and returned: $Installed with exit code $script:InstallerExitCode."
+                Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+                $Detected = Detect-Application
 
                 # Write the output to host and log it.
-                Write-Output "Post-Remediation detection succeeded: $Detected."
-                Write-CCMLog -Path $LogFile -Message "Post-Remediation detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+                Write-Output "Post-Install detection: $Detected."
+                Write-CCMLog -Path $LogFile -Message "Post-Install detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
             }
 
-            "Combined" {
-                # For this logic we want to run the detection script, attempt remediation if necessary, and then rerun the detection script.
+            "Uninstallation" {
+                # Set $Installed once so we can reuse the output without calling the method multiple times.
+                $Installed = Uninstall-Application
+
+                # Write the output to host and log it.
+                Write-Output "Uninstall attempted and returned: $Installed."
+                Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
-                $Detected = Detect-Condition
+                $Detected = Detect-Application
+
+                # Write the output to host and log it.
+                Write-Output "Post-Uninstall detection: $Detected."
+                Write-CCMLog -Path $LogFile -Message "Post-Uninstall detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+            }
+
+            "CombinedInstallation" {
+                # For this logic we want to run the detection script, attempt installation if necessary, and then rerun the detection script.
+                # Set $Detected once so we can reuse the output without calling the method multiple times.
+                $Detected = Detect-Application
 
                 # Write the output to host and log it.
                 Write-Output "Detection succeeded: $Detected."
@@ -508,25 +645,58 @@ Process {
 
                 # Test whether the application was detected.
                 if ($Detected -ne $true) {
-                    # Set $Remediated once so we can reuse the output without calling the method multiple times.
-                    $Remediated = Remediate-Condition
+                    # Set $Installed once so we can reuse the output without calling the method multiple times.
+                    $Installed = Install-Application
 
                     # Write the output to host and log it.
-                    Write-Output "Remediation attempted and returned: $Remediated."
-                    Write-CCMLog -Path $LogFile -Message "Remediation attempted and returned: $Remediated." -Component $MyInvocation.MyCommand.Name -Type Info
+                    Write-Output "Install attempted and returned: $Installed with exit code $script:InstallerExitCode."
+                    Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
-                    # Reset $Detected to obtain a post-remediation value.
-                    $Detected = Detect-Condition
+                    # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
+                    # Set $Detected once so we can reuse the output without calling the method multiple times.
+                    $Detected = Detect-Application
 
                     # Write the output to host and log it.
-                    Write-Output "Post-Remediation detection succeeded: $Detected."
-                    Write-CCMLog -Path $LogFile -Message "Post-Remediation detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+                    Write-Output "Post-Install detection: $Detected."
+                    Write-CCMLog -Path $LogFile -Message "Post-Install detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+                }
+            }
+
+            "CombinedUninstallation" {
+                # For this logic we want to run the detection script, attempt installation if necessary, and then rerun the detection script.
+                # Set $Detected once so we can reuse the output without calling the method multiple times.
+                $Detected = Detect-Application
+
+                # Write the output to host and log it.
+                Write-Output "Detection succeeded: $Detected."
+                Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                # Test whether the application was detected.
+                if ($Detected -ne $false) {
+                    # Set $Installed once so we can reuse the output without calling the method multiple times.
+                    $Installed = Uninstall-Application
+
+                    # Write the output to host and log it.
+                    Write-Output "Uninstall attempted and returned: $Installed."
+                    Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
+
+                    # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
+                    # Set $Detected once so we can reuse the output without calling the method multiple times.
+                    $Detected = Detect-Application
+
+                    # Write the output to host and log it.
+                    Write-Output "Post-Uninstall detection: $Detected."
+                    Write-CCMLog -Path $LogFile -Message "Post-Uninstall detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
                 }
             }
         }
     }
 
-    # Write log stating the program is starting to C:\Temp\
+    #endregion System-specific function definitions
+
+    #region Script Logic
+
+    # Write log stating the script is starting to C:\Temp\
     Write-CCMLog -Path $LogFile -Message "Starting script at $PSCommandPath" -Component $MyInvocation.MyCommand.Name -Type Info
 
     # Determine what management system is calling the script.
@@ -547,4 +717,6 @@ Process {
 
     # Log script completion
     Write-CCMLog -Path $LogFile -Message "Script run has completed." -Component $MyInvocation.MyCommand.Name -Type Info
+
+    #endregion Script Logic
 }
