@@ -41,7 +41,7 @@ Installer:
     Version: 0.0.0
     Author: <Your Name Here>
 MonoAppDeployment Template:
-    Version: 0.4.1
+    Version: 0.5.2
     Author: Unified Endpoint Management, Technology Services, Texas A&M University
 #>
 
@@ -108,9 +108,9 @@ Begin {
         )
 
         switch ($Type) {
-            "Info" { [int]$Type = 1 }
-            "Warning" { [int]$Type = 2 }
-            "Error" { [int]$Type = 3 }
+            "Info" { [int]$Type = 1 ; Write-Verbose $Message }
+            "Warning" { [int]$Type = 2 ; Write-Verbose $Message}
+            "Error" { [int]$Type = 3 ; Write-Error $Message -ErrorAction Continue}
         }
 
         # Create a log entry
@@ -146,7 +146,7 @@ Begin {
         }
     }
 
-    function Move-CCMLogs {
+    function Move-CCMLog {
         # Moves content from one log file to another, allowing use of temporary log files.
         Param(
               [parameter(Mandatory=$true)]
@@ -202,6 +202,48 @@ Begin {
         }
     }
 
+    function Determine-Architecture {
+
+        # Detect the processor architecture of the device running the script.
+        switch ((Get-CimInstance -ClassName Win32_Processor).Architecture) {
+            0 { $ProcessorArchitecture = "x86" }
+            1 { $ProcessorArchitecture = "MIPS" }
+            2 { $ProcessorArchitecture = "Alpha" }
+            3 { $ProcessorArchitecture = "PowerPC" }
+            5 { $ProcessorArchitecture = "ARM" }
+            6 { $ProcessorArchitecture = "ia64" }
+            9 { $ProcessorArchitecture = "x64" }
+            12 { $ProcessorArchitecture = "ARM64" }
+            Default {$ProcessorArchitecture = "Unknown"}
+        }
+
+        Write-CCMLog -Path $LogFile -Message "Detected ProcessorArchitecture: $ProcessorArchitecture." -Component $MyInvocation.MyCommand.Name -Type Info
+
+        # Detect the operating system architecture of the device running the script.
+        switch ((Get-CimInstance -ClassName Win32_Processor).AddressWidth) {
+            32 { $OSArchitecture = "32-bit" }
+            64 { $OSArchitecture = "64-bit" }
+            Default {$OSArchitecture = "Unknown"}
+        }
+
+        Write-CCMLog -Path $LogFile -Message "Detected OSArchitecture: $OSArchitecture." -Component $MyInvocation.MyCommand.Name -Type Info
+
+        # Return a custom object covering both the processor and OS architectures.
+        return [PSCustomObject]@{
+            ProcessorArchitecture = $ProcessorArchitecture
+            OSArchitecture = $OSArchitecture
+        }
+    }
+
+    function Determine-ScriptVersion {
+        # Return a custom object covering both the Installer/app-specific logic and the template logic versions.
+
+        return [PSCustomObject]@{
+            InstallerVersion = (((Get-Help $PSCommandPath -Full).alertset.alert.text | Select-String -Pattern "(?<=Installer:\s*Version:\s)[0-9\.]*").Matches.Value)
+            TemplateVersion = (((Get-Help $PSCommandPath -Full).alertset.alert.text | Select-String -Pattern "(?<=Template:\s*Version:\s)[0-9\.]*").Matches.Value)
+        }
+    }
+
     function Determine-ManagementSystem{
         # Detect the management system calling the script.
 
@@ -209,12 +251,17 @@ Begin {
         if ($ManagementSystem -eq "None") {
             Write-CCMLog -Path $LogFile -Message 'Defaulted to ManagementSystem "None", checking for known management systems.' -Component $MyInvocation.MyCommand.Name -Type Info
             Write-CCMLog -Path $LogFile -Message "Running from $PSCommandPath." -Component $MyInvocation.MyCommand.Name -Type Info
+            Write-CCMLog -Path $LogFile -Message "Parent is $(Split-Path $PSCommandPath -Parent)." -Component $MyInvocation.MyCommand.Name -Type Info
             switch -Wildcard (Split-Path $PSCommandPath -Parent) {
                 "*Intune*" {$ManagementSystem = "Intune"}
                 "*\IMECache\*" {$ManagementSystem = "Intune"}
                 "*\CCM\*" {$ManagementSystem = "MECM"}
                 "*\ccmcache\*" {$ManagementSystem = "MECM"}
                 "*\UEMS_Agent\*" {$ManagementSystem = "ManageEngine"}
+                Default {$ManagementSystem = "None" ; if ($script:VerbosePreference -ne "Continue")
+                    {$script:VerbosePreference = "Continue"
+                    Write-CCMLog -Path $LogFile -Message "Enabling Verbose output, see log file for suppressed output before this line." -Component $MyInvocation.MyCommand.Name -Type Info }
+                }
             }
         }
         Write-CCMLog -Path $LogFile -Message "Detected ManagementSystem: $ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
@@ -398,7 +445,7 @@ End {
 
         # Move log file from temporary path to ManagementSystem-specific path.
         $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ApplicationName\$ScriptName.log"
-        Move-CCMLogs -Path $LogFile -Destination $NewLogFile
+        Move-CCMLog -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
         # Use switch based on $ScriptType to determine which logic to invoke
@@ -488,7 +535,7 @@ End {
 
         # Move log file from temporary path to ManagementSystem-specific path.
         $NewLogFile = "$(${env:ProgramFiles(x86)})\ManageEngine\UEMS_Agent\logs\TAMU\$ApplicationName\$ScriptName.log"
-        Move-CCMLogs -Path $LogFile -Destination $NewLogFile
+        Move-CCMLog -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
         # Use switch based on $ScriptType to determine which logic to invoke
@@ -607,7 +654,7 @@ End {
 
         # Move log file from temporary path to ManagementSystem-specific path.
         $NewLogFile = "$($env:WinDir)\CCM\Logs\TAMU\$ApplicationName\$ScriptName.log"
-        Move-CCMLogs -Path $LogFile -Destination $NewLogFile
+        Move-CCMLog -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
                 # Use switch based on $ScriptType to determine which logic to invoke
@@ -696,7 +743,7 @@ End {
 
         # Move log file from temporary path to ManagementSystem-specific path.
         $NewLogFile = "$PSCommandPath.log"
-        Move-CCMLogs -Path $LogFile -Destination $NewLogFile
+        Move-CCMLog -Path $LogFile -Destination $NewLogFile
         $script:LogFile = $NewLogFile
 
         # Use switch based on $ScriptType to determine which logic to invoke
@@ -707,8 +754,7 @@ End {
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
                 $Detected = Detect-Application
 
-                # Write the output to host and log it.
-                Write-Output "Detection succeeded: $Detected."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
             }
 
@@ -716,16 +762,14 @@ End {
                 # Set $Installed once so we can reuse the output without calling the method multiple times.
                 $Installed = Install-Application
 
-                # Write the output to host and log it.
-                Write-Output "Install attempted and returned: $Installed with exit code $script:InstallerExitCode."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
                 $Detected = Detect-Application
 
-                # Write the output to host and log it.
-                Write-Output "Post-Install detection: $Detected."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Post-Install detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
             }
 
@@ -733,16 +777,14 @@ End {
                 # Set $Installed once so we can reuse the output without calling the method multiple times.
                 $Installed = Uninstall-Application
 
-                # Write the output to host and log it.
-                Write-Output "Uninstall attempted and returned: $Installed."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
                 $Detected = Detect-Application
 
-                # Write the output to host and log it.
-                Write-Output "Post-Uninstall detection: $Detected."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Post-Uninstall detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
             }
 
@@ -751,8 +793,7 @@ End {
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
                 $Detected = Detect-Application
 
-                # Write the output to host and log it.
-                Write-Output "Detection succeeded: $Detected."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 # Test whether the application was detected.
@@ -760,16 +801,14 @@ End {
                     # Set $Installed once so we can reuse the output without calling the method multiple times.
                     $Installed = Install-Application
 
-                    # Write the output to host and log it.
-                    Write-Output "Install attempted and returned: $Installed with exit code $script:InstallerExitCode."
+                    # Log output.
                     Write-CCMLog -Path $LogFile -Message "Install attempted and returned: $Installed with exit code $script:InstallerExitCode." -Component $MyInvocation.MyCommand.Name -Type Info
 
                     # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                     # Set $Detected once so we can reuse the output without calling the method multiple times.
                     $Detected = Detect-Application
 
-                    # Write the output to host and log it.
-                    Write-Output "Post-Install detection: $Detected."
+                    # Log output.
                     Write-CCMLog -Path $LogFile -Message "Post-Install detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
                 }
             }
@@ -779,8 +818,7 @@ End {
                 # Set $Detected once so we can reuse the output without calling the method multiple times.
                 $Detected = Detect-Application
 
-                # Write the output to host and log it.
-                Write-Output "Detection succeeded: $Detected."
+                # Log output.
                 Write-CCMLog -Path $LogFile -Message "Detection succeeded: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
 
                 # Test whether the application was detected.
@@ -788,16 +826,14 @@ End {
                     # Set $Installed once so we can reuse the output without calling the method multiple times.
                     $Installed = Uninstall-Application
 
-                    # Write the output to host and log it.
-                    Write-Output "Uninstall attempted and returned: $Installed."
+                    # Log output.
                     Write-CCMLog -Path $LogFile -Message "Uninstall attempted and returned: $Installed." -Component $MyInvocation.MyCommand.Name -Type Info
 
                     # For this logic (running script to remediate locally, testing) we want to rerun the detection script after attempting remediation
                     # Set $Detected once so we can reuse the output without calling the method multiple times.
                     $Detected = Detect-Application
 
-                    # Write the output to host and log it.
-                    Write-Output "Post-Uninstall detection: $Detected."
+                    # Log output.
                     Write-CCMLog -Path $LogFile -Message "Post-Uninstall detection: $Detected." -Component $MyInvocation.MyCommand.Name -Type Info
                 }
             }
@@ -811,13 +847,20 @@ End {
     # Write log stating the script is starting to C:\Temp\
     Write-CCMLog -Path $LogFile -Message "Starting script at $PSCommandPath" -Component $MyInvocation.MyCommand.Name -Type Info
 
+    # Write log stating the script version information.
+    Write-CCMLog -Path $LogFile -Message "$(Determine-ScriptVersion)" -Component $MyInvocation.MyCommand.Name -Type Info
+
+    # Determine what architecture device is calling the script.
+    Write-CCMLog -Path $LogFile -Message "Determining Architecture." -Component $MyInvocation.MyCommand.Name -Type Info
+    $Architecture = (Determine-Architecture)
+
     # Determine what management system is calling the script.
     Write-CCMLog -Path $LogFile -Message "Determining ManagementSystem." -Component $MyInvocation.MyCommand.Name -Type Info
-    $ManagementSystem = Determine-ManagementSystem
+    $ManagementSystem = (Determine-ManagementSystem)
 
     # Determine what script type the script is being called as.
     Write-CCMLog -Path $LogFile -Message "Determining ScriptType." -Component $MyInvocation.MyCommand.Name -Type Info
-    $ScriptType = Determine-ScriptType
+    $ScriptType = (Determine-ScriptType)
 
     # Use switch to determine how to call script based on above values.
     Write-CCMLog -Path $LogFile -Message "Evaluating ManagementSystem to invoke system-specific logic." -Component $MyInvocation.MyCommand.Name -Type Info
